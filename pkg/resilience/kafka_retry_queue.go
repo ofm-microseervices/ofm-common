@@ -3,8 +3,10 @@ package resilience
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
+	kafkaprop "github.com/ofm-microservices/ofm-common/pkg/observability/kafka"
 	"github.com/segmentio/kafka-go"
 )
 
@@ -27,6 +29,49 @@ type KafkaRetryQueueConfig struct {
 	MaxAttempts int
 }
 
+// KafkaRetryQueueWorkers runs at most one retry consumer per source group.
+// The main source consumer may reconnect repeatedly, but its retry worker must
+// remain singular for the whole service lifecycle.
+type KafkaRetryQueueWorkers struct {
+	mu      sync.Mutex
+	started map[string]struct{}
+}
+
+// Start ensures one retry-queue worker is active for the configured group.
+// When the worker exits, a later Start call may restart it after a consumer
+// reconnect. onError receives unexpected worker failures when provided.
+func (w *KafkaRetryQueueWorkers) Start(ctx context.Context, cfg KafkaRetryQueueConfig, onError func(error)) {
+	if cfg.Group == "" {
+		return
+	}
+	w.start(ctx, cfg.Group, cfg.Run, onError)
+}
+
+func (w *KafkaRetryQueueWorkers) start(ctx context.Context, group string, run func(context.Context) error, onError func(error)) {
+	if w == nil || group == "" || run == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.started == nil {
+		w.started = make(map[string]struct{})
+	}
+	if _, exists := w.started[group]; exists {
+		w.mu.Unlock()
+		return
+	}
+	w.started[group] = struct{}{}
+	w.mu.Unlock()
+	go func() {
+		err := run(ctx)
+		w.mu.Lock()
+		delete(w.started, group)
+		w.mu.Unlock()
+		if err != nil && ctx.Err() == nil && onError != nil {
+			onError(err)
+		}
+	}()
+}
+
 // Run consumes retry records, waits until each record is eligible, and
 // republishes the original Kafka value to its source topic. Exhausted records
 // are written to the group's dead-letter topic and acknowledged on the retry
@@ -41,7 +86,7 @@ func (q KafkaRetryQueueConfig) Run(ctx context.Context) error {
 	if q.MaxAttempts < 1 {
 		q.MaxAttempts = DefaultRetryPolicy.MaxAttempts
 	}
-	r := kafka.NewReader(kafka.ReaderConfig{Brokers: q.Brokers, Topic: RetryTopic(q.Group), GroupID: q.Group + ".retry", MinBytes: 1, MaxBytes: 10e6, MaxWait: 50 * time.Millisecond})
+	r := kafka.NewReader(kafkaprop.ConsumerReaderConfig(kafka.ReaderConfig{Brokers: q.Brokers, Topic: RetryTopic(q.Group), GroupID: q.Group + ".retry", MinBytes: 1, MaxBytes: 10e6, MaxWait: 50 * time.Millisecond}))
 	defer r.Close()
 	for {
 		message, err := r.FetchMessage(ctx)

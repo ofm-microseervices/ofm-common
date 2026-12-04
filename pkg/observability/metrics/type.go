@@ -15,6 +15,8 @@ type Meter interface {
 	ObserveGRPCServer(service, method, code string, duration time.Duration)
 	ObserveGRPCClient(service, method, code string, duration time.Duration)
 	ObserveCircuitBreaker(dependency, state string)
+	IncFaultInjected(dependency, method, profile string)
+	ObserveMigrationFallback(route, kind, result string, duration time.Duration)
 	IncNATSReceived(stream, subject, durable string)
 	ObserveNATSProcessed(stream, subject, durable, status string, duration time.Duration)
 	IncNATSAck(stream, subject, durable string)

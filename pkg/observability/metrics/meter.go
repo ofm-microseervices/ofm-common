@@ -22,6 +22,9 @@ type prometheusMeter struct {
 	grpcClientRequests *prometheus.CounterVec
 	grpcClientDuration *prometheus.HistogramVec
 	circuitState       *prometheus.GaugeVec
+	faultInjected      *prometheus.CounterVec
+	fallbackRequests   *prometheus.CounterVec
+	fallbackDuration   *prometheus.HistogramVec
 
 	natsReceived          *prometheus.CounterVec
 	natsProcessed         *prometheus.CounterVec
@@ -75,6 +78,9 @@ func New(service, env string) Meter {
 	m.grpcClientRequests = counter(reg, "ofm_grpc_client_requests_total", "gRPC client requests.", labels, []string{"grpc_service", "grpc_method", "grpc_code"})
 	m.grpcClientDuration = histogram(reg, "ofm_grpc_client_duration_seconds", "gRPC client request duration.", labels, []string{"grpc_service", "grpc_method", "grpc_code"}, transportBuckets)
 	m.circuitState = gaugeVec(reg, "ofm_circuit_breaker_state", "Current circuit breaker state.", labels, []string{"dependency", "state"})
+	m.faultInjected = counter(reg, "ofm_fault_injected_requests_total", "Synthetic downstream failures injected by the gateway.", labels, []string{"dependency", "grpc_method", "profile"})
+	m.fallbackRequests = counter(reg, "ofm_migration_fallback_requests_total", "Gateway requests handled by the monolith fallback.", labels, []string{"route", "kind", "result"})
+	m.fallbackDuration = histogram(reg, "ofm_migration_fallback_duration_seconds", "Duration of gateway monolith fallback requests.", labels, []string{"route", "kind"}, transportBuckets)
 
 	m.natsReceived = counter(reg, "ofm_nats_messages_received_total", "NATS messages received.", labels, []string{"stream", "subject", "durable"})
 	m.natsProcessed = counter(reg, "ofm_nats_messages_processed_total", "NATS messages processed.", labels, []string{"stream", "subject", "durable", "status"})
@@ -148,6 +154,15 @@ func (m *prometheusMeter) ObserveCircuitBreaker(dependency, state string) {
 		}
 		m.circuitState.WithLabelValues(dependency, candidate).Set(value)
 	}
+}
+
+func (m *prometheusMeter) IncFaultInjected(dependency, method, profile string) {
+	m.faultInjected.WithLabelValues(dependency, method, profile).Inc()
+}
+
+func (m *prometheusMeter) ObserveMigrationFallback(route, kind, result string, duration time.Duration) {
+	m.fallbackRequests.WithLabelValues(route, kind, result).Inc()
+	m.fallbackDuration.WithLabelValues(route, kind).Observe(duration.Seconds())
 }
 
 func (m *prometheusMeter) IncNATSReceived(stream, subject, durable string) {
